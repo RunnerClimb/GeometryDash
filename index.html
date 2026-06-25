@@ -1,0 +1,726 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Geometry Dash Sub Zero Clone</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #0a0a1a;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      overflow: hidden;
+      font-family: 'Arial Black', Impact, sans-serif;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    #ui-container {
+      position: relative;
+      width: min(100vw, 900px);
+    }
+    #hud {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 6px 12px;
+      background: rgba(0,0,20,0.7);
+      border-radius: 8px 8px 0 0;
+      color: #fff;
+      font-size: clamp(10px, 2vw, 14px);
+      letter-spacing: 1px;
+    }
+    #attempts-label { color: #aaf0ff; }
+    #percent-label { color: #ffe870; font-size: 1.2em; }
+    #best-label { color: #88ff88; }
+    canvas {
+      display: block;
+      width: 100%;
+      border-radius: 0 0 8px 8px;
+      outline: none;
+    }
+    #overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: rgba(0,0,30,0.85);
+      border-radius: 8px;
+      z-index: 10;
+      transition: opacity 0.3s;
+    }
+    #overlay h1 {
+      font-size: clamp(22px, 6vw, 52px);
+      color: #00e5ff;
+      text-shadow: 0 0 20px #00e5ff, 0 0 40px #007aff;
+      margin-bottom: 8px;
+      letter-spacing: 3px;
+      text-transform: uppercase;
+    }
+    #overlay .subtitle {
+      font-size: clamp(12px, 3vw, 20px);
+      color: #aaf0ff;
+      margin-bottom: 24px;
+      text-shadow: 0 0 10px #00aaff;
+    }
+    #play-btn {
+      background: linear-gradient(135deg, #00c6ff, #0072ff);
+      color: #fff;
+      border: none;
+      border-radius: 50px;
+      padding: clamp(10px,2vw,16px) clamp(28px,6vw,52px);
+      font-size: clamp(14px, 3.5vw, 22px);
+      font-family: inherit;
+      font-weight: 900;
+      cursor: pointer;
+      letter-spacing: 2px;
+      box-shadow: 0 0 24px #00c6ff88, 0 4px 16px #0004;
+      transition: transform 0.1s, box-shadow 0.1s;
+      text-transform: uppercase;
+      margin-bottom: 12px;
+    }
+    #play-btn:hover { transform: scale(1.05); box-shadow: 0 0 36px #00c6ffcc; }
+    #play-btn:active { transform: scale(0.97); }
+    .hint {
+      color: #99ccff;
+      font-size: clamp(10px, 2.2vw, 14px);
+      opacity: 0.8;
+      margin-top: 8px;
+    }
+    #death-msg {
+      color: #ff4466;
+      font-size: clamp(14px, 3.5vw, 26px);
+      text-shadow: 0 0 12px #ff4466;
+      margin-bottom: 6px;
+      font-weight: 900;
+      letter-spacing: 2px;
+    }
+    #progress-bar-container {
+      width: 80%;
+      height: 6px;
+      background: rgba(255,255,255,0.1);
+      border-radius: 3px;
+      margin-top: 16px;
+      overflow: hidden;
+    }
+    #progress-bar {
+      height: 100%;
+      background: linear-gradient(90deg, #00e5ff, #0072ff);
+      border-radius: 3px;
+      transition: width 0.3s;
+      box-shadow: 0 0 8px #00e5ff;
+    }
+    #tap-zone {
+      position: absolute;
+      inset: 0;
+      z-index: 5;
+      display: none;
+    }
+    #tap-zone.active { display: block; }
+  </style>
+</head>
+<body>
+<div id="ui-container">
+  <div id="hud">
+    <span id="attempts-label">Intentos: <b id="attempts">0</b></span>
+    <span id="percent-label"><b id="percent">0</b>%</span>
+    <span id="best-label">Mejor: <b id="best">0</b>%</span>
+  </div>
+  <canvas id="gameCanvas" tabindex="0"></canvas>
+  <div id="overlay">
+    <h1>Geometry Dash</h1>
+    <div class="subtitle">Sub Zero Clone</div>
+    <button id="play-btn" onclick="startGame()">▶ JUGAR</button>
+    <div class="hint">Espacio / Clic / Tap para saltar</div>
+  </div>
+  <div id="tap-zone" class="active"></div>
+</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const overlay = document.getElementById('overlay');
+const tapZone = document.getElementById('tap-zone');
+
+// Responsive sizing
+let W, H, TILE;
+function resize() {
+  const container = document.getElementById('ui-container');
+  W = container.clientWidth;
+  H = Math.round(W * 9 / 16);
+  canvas.width = W;
+  canvas.height = H;
+  TILE = Math.round(W / 22);
+}
+resize();
+window.addEventListener('resize', () => { resize(); if (gameState === 'playing') buildLevel(); });
+
+// ───── Game state ─────
+let gameState = 'menu'; // 'menu' | 'playing' | 'dead' | 'win'
+let attempts = 0, bestPercent = 0;
+let frameId;
+
+// ───── Player ─────
+const player = {
+  x: 0, y: 0, vy: 0,
+  w: 0, h: 0,
+  onGround: false,
+  rotation: 0,
+  trail: [],
+  dead: false
+};
+
+// ───── Physics constants ─────
+let GRAVITY, JUMP_FORCE, SPEED;
+function setPhysics() {
+  GRAVITY = H * 0.042;
+  JUMP_FORCE = -H * 0.38;
+  SPEED = W * 0.006;
+}
+
+// ───── Camera ─────
+let camX = 0;
+
+// ───── Level ─────
+let obstacles = [];
+let grounds = [];
+let coins = [];
+let stars = [];
+let levelLength = 0;
+let collectedCoins = [];
+
+const GROUND_Y_RATIO = 0.72;
+
+// ─── Color palette (Sub Zero icy blues) ───
+const PALETTE = {
+  sky1: '#060c2e',
+  sky2: '#0d1b4f',
+  accent: '#00e5ff',
+  accentDim: '#0072ff',
+  ground: '#0a2a6e',
+  groundTop: '#00aaff',
+  block: '#1565c0',
+  blockEdge: '#42a5f5',
+  spike: '#e0f7fa',
+  spikeGlow: '#00e5ff',
+  playerFill: '#00e5ff',
+  playerEdge: '#ffffff',
+  coin: '#ffe57a',
+  star: '#ffffff',
+  trail: '#00c6ff',
+};
+
+// ─── Level design (obstacle pattern) ───
+function buildLevel() {
+  setPhysics();
+  player.w = TILE * 1.1;
+  player.h = TILE * 1.1;
+  player.x = W * 0.18;
+  player.y = H * GROUND_Y_RATIO - player.h;
+  player.vy = 0;
+  player.rotation = 0;
+  player.onGround = true;
+  player.dead = false;
+  player.trail = [];
+  camX = 0;
+
+  const GY = H * GROUND_Y_RATIO;
+  grounds = [];
+  obstacles = [];
+  coins = [];
+  collectedCoins = [];
+
+  // Ground spans full level
+  levelLength = W * 18;
+  grounds.push({ x: -W, y: GY, w: levelLength + W * 2, h: H - GY });
+
+  // Pattern builder helpers
+  const S = TILE; // tile size
+  function spike(x) {
+    obstacles.push({ type: 'spike', x, y: GY - S, w: S, h: S });
+  }
+  function block(x, y, w, h) {
+    obstacles.push({ type: 'block', x, y, w: w || S, h: h || S });
+  }
+  function blockPlatform(x, y, cols, rows) {
+    for (let c = 0; c < cols; c++)
+      for (let r = 0; r < rows; r++)
+        block(x + c * S, y - r * S);
+  }
+  function coin(x, y) {
+    coins.push({ x, y, r: S * 0.3, collected: false });
+  }
+
+  // ─── Level layout ───
+  let cx = W * 0.8;
+
+  // Warm-up gap
+  cx += S * 5;
+
+  // Single spike
+  spike(cx); cx += S * 6;
+
+  // Two spikes
+  spike(cx); spike(cx + S * 1.5); cx += S * 8;
+
+  // Coin above gap
+  coin(cx + S, GY - S * 2.5);
+  cx += S * 5;
+
+  // Step block
+  blockPlatform(cx, GY, 3, 1);
+  coin(cx + S, GY - S * 1.8);
+  cx += S * 7;
+
+  // Three spikes
+  spike(cx); spike(cx + S * 1.5); spike(cx + S * 3); cx += S * 9;
+
+  // Block with spikes on top
+  blockPlatform(cx, GY, 4, 2);
+  spike(cx); spike(cx + S); spike(cx + S * 2); spike(cx + S * 3);
+  cx += S * 9;
+
+  // Coin run
+  for (let i = 0; i < 3; i++) coin(cx + i * S * 1.5, GY - S * 1.5);
+  cx += S * 7;
+
+  // Big block jump
+  blockPlatform(cx, GY, 2, 3);
+  spike(cx + S * 3); spike(cx + S * 4.5);
+  cx += S * 10;
+
+  // Three spikes + jump
+  spike(cx); spike(cx + S * 1.6); spike(cx + S * 3.2);
+  coin(cx + S * 5, GY - S * 2);
+  cx += S * 10;
+
+  // Floating platforms
+  blockPlatform(cx, GY - S * 2, 2, 1);
+  blockPlatform(cx + S * 3.5, GY - S * 3.5, 2, 1);
+  spike(cx + S * 6.5);
+  cx += S * 12;
+
+  // Dense spike section
+  for (let i = 0; i < 5; i++) spike(cx + i * S * 1.4); cx += S * 12;
+
+  // Tower jump
+  blockPlatform(cx, GY, 3, 4);
+  spike(cx); spike(cx + S); spike(cx + S * 2);
+  coin(cx + S * 4, GY - S * 2);
+  cx += S * 10;
+
+  // Mixed
+  spike(cx); spike(cx + S * 1.5);
+  blockPlatform(cx + S * 4, GY, 2, 2);
+  spike(cx + S * 7); spike(cx + S * 8.5); spike(cx + S * 10);
+  cx += S * 14;
+
+  // Final stretch
+  for (let i = 0; i < 4; i++) { spike(cx + i * S * 1.5); }
+  cx += S * 10;
+  blockPlatform(cx, GY, 5, 3);
+  spike(cx); spike(cx + S); spike(cx + S * 2); spike(cx + S * 3); spike(cx + S * 4);
+  cx += S * 12;
+
+  // End coins
+  for (let i = 0; i < 3; i++) coin(cx + i * S * 1.8, GY - S * 1.5);
+  cx += S * 8;
+
+  levelLength = cx + W;
+
+  // Stars (background)
+  stars = [];
+  for (let i = 0; i < 120; i++) {
+    stars.push({
+      x: Math.random() * levelLength,
+      y: Math.random() * H * 0.65,
+      r: Math.random() * 1.8 + 0.4,
+      alpha: Math.random() * 0.7 + 0.3,
+      twinkle: Math.random() * Math.PI * 2
+    });
+  }
+}
+
+// ─── Draw helpers ───
+function drawBackground() {
+  // Sky gradient
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, PALETTE.sky1);
+  grad.addColorStop(1, PALETTE.sky2);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Stars
+  stars.forEach(s => {
+    s.twinkle += 0.04;
+    const alpha = s.alpha * (0.7 + 0.3 * Math.sin(s.twinkle));
+    ctx.beginPath();
+    ctx.arc(s.x - camX, s.y, s.r, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(200,230,255,${alpha})`;
+    ctx.fill();
+  });
+}
+
+function drawGround() {
+  grounds.forEach(g => {
+    const x = g.x - camX;
+    // Ground body
+    ctx.fillStyle = PALETTE.ground;
+    ctx.fillRect(x, g.y, g.w, g.h);
+    // Ground top line
+    ctx.strokeStyle = PALETTE.groundTop;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(x, g.y);
+    ctx.lineTo(x + g.w, g.y);
+    ctx.stroke();
+    // Grid lines
+    ctx.strokeStyle = 'rgba(0,120,200,0.18)';
+    ctx.lineWidth = 1;
+    const gridSize = TILE;
+    for (let gx = Math.floor(x / gridSize) * gridSize; gx < x + g.w; gx += gridSize) {
+      ctx.beginPath(); ctx.moveTo(gx, g.y); ctx.lineTo(gx, g.y + g.h); ctx.stroke();
+    }
+    for (let gy = g.y; gy < g.y + g.h; gy += gridSize) {
+      ctx.beginPath(); ctx.moveTo(x, gy); ctx.lineTo(x + g.w, gy); ctx.stroke();
+    }
+  });
+}
+
+function drawObstacles() {
+  obstacles.forEach(ob => {
+    const x = ob.x - camX;
+    if (x + ob.w < -TILE || x > W + TILE) return;
+    if (ob.type === 'block') {
+      // Block gradient
+      const grd = ctx.createLinearGradient(x, ob.y, x, ob.y + ob.h);
+      grd.addColorStop(0, '#1e88e5');
+      grd.addColorStop(1, '#0d47a1');
+      ctx.fillStyle = grd;
+      ctx.fillRect(x, ob.y, ob.w, ob.h);
+      // Edge glow
+      ctx.strokeStyle = PALETTE.blockEdge;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x + 1, ob.y + 1, ob.w - 2, ob.h - 2);
+      // Inner cross detail
+      ctx.strokeStyle = 'rgba(100,180,255,0.25)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, ob.y); ctx.lineTo(x + ob.w, ob.y + ob.h);
+      ctx.moveTo(x + ob.w, ob.y); ctx.lineTo(x, ob.y + ob.h);
+      ctx.stroke();
+    } else if (ob.type === 'spike') {
+      // Spike glow
+      ctx.shadowColor = PALETTE.spikeGlow;
+      ctx.shadowBlur = 10;
+      ctx.fillStyle = PALETTE.spike;
+      ctx.beginPath();
+      ctx.moveTo(x, ob.y + ob.h);
+      ctx.lineTo(x + ob.w / 2, ob.y);
+      ctx.lineTo(x + ob.w, ob.y + ob.h);
+      ctx.closePath();
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      // Inner triangle
+      ctx.fillStyle = 'rgba(0,200,255,0.35)';
+      ctx.beginPath();
+      ctx.moveTo(x + ob.w * 0.2, ob.y + ob.h);
+      ctx.lineTo(x + ob.w / 2, ob.y + ob.h * 0.3);
+      ctx.lineTo(x + ob.w * 0.8, ob.y + ob.h);
+      ctx.closePath();
+      ctx.fill();
+    }
+  });
+}
+
+function drawCoins() {
+  coins.forEach(c => {
+    if (c.collected) return;
+    const x = c.x - camX;
+    if (x < -TILE * 2 || x > W + TILE * 2) return;
+    ctx.shadowColor = PALETTE.coin;
+    ctx.shadowBlur = 14;
+    ctx.fillStyle = PALETTE.coin;
+    ctx.beginPath();
+    ctx.arc(x, c.y, c.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#fff8';
+    ctx.beginPath();
+    ctx.arc(x - c.r * 0.2, c.y - c.r * 0.2, c.r * 0.4, 0, Math.PI * 2);
+    ctx.fill();
+  });
+}
+
+function drawPlayer() {
+  const p = player;
+  // Trail
+  p.trail.forEach((t, i) => {
+    const alpha = (i / p.trail.length) * 0.45;
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = PALETTE.trail;
+    const s = p.w * (i / p.trail.length) * 0.8;
+    ctx.save();
+    ctx.translate(t.x - camX + p.w / 2, t.y + p.h / 2);
+    ctx.rotate(t.r);
+    ctx.fillRect(-s / 2, -s / 2, s, s);
+    ctx.restore();
+  });
+  ctx.globalAlpha = 1;
+
+  const px = p.x - camX;
+  ctx.save();
+  ctx.translate(px + p.w / 2, p.y + p.h / 2);
+  ctx.rotate(p.rotation);
+  // Outer glow
+  ctx.shadowColor = PALETTE.accent;
+  ctx.shadowBlur = 18;
+  // Cube fill
+  const grd = ctx.createLinearGradient(-p.w / 2, -p.h / 2, p.w / 2, p.h / 2);
+  grd.addColorStop(0, '#40c8ff');
+  grd.addColorStop(1, '#0055cc');
+  ctx.fillStyle = grd;
+  ctx.beginPath();
+  roundRect(ctx, -p.w / 2, -p.h / 2, p.w, p.h, 4);
+  ctx.fill();
+  // Border
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = PALETTE.playerEdge;
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+  // Inner design
+  ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(-p.w * 0.2, -p.h * 0.25);
+  ctx.lineTo(p.w * 0.25, 0);
+  ctx.lineTo(-p.w * 0.2, p.h * 0.25);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+function drawProgressBar() {
+  const pct = Math.min(100, Math.floor((player.x / (levelLength - W)) * 100));
+  document.getElementById('percent').textContent = pct;
+  const barW = W * 0.8;
+  const barX = W * 0.1;
+  const barY = H - 14;
+  ctx.fillStyle = 'rgba(0,0,0,0.4)';
+  ctx.fillRect(barX, barY, barW, 8);
+  const grad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+  grad.addColorStop(0, '#00e5ff');
+  grad.addColorStop(1, '#0072ff');
+  ctx.fillStyle = grad;
+  ctx.fillRect(barX, barY, barW * (pct / 100), 8);
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.arc(barX + barW * (pct / 100), barY + 4, 5, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+// ─── Collision ───
+function rectsOverlap(ax, ay, aw, ah, bx, by, bw, bh) {
+  const margin = TILE * 0.12;
+  return ax + margin < bx + bw - margin &&
+         ax + aw - margin > bx + margin &&
+         ay + margin < by + bh - margin &&
+         ay + ah - margin > by + margin;
+}
+
+function checkCollisions() {
+  const p = player;
+  p.onGround = false;
+
+  // Ground
+  grounds.forEach(g => {
+    if (rectsOverlap(p.x, p.y, p.w, p.h, g.x, g.y, g.w, g.h)) {
+      if (p.vy >= 0 && p.y + p.h <= g.y + p.vy + 2) {
+        p.y = g.y - p.h;
+        p.vy = 0;
+        p.onGround = true;
+      }
+    }
+  });
+
+  // Obstacles
+  obstacles.forEach(ob => {
+    if (!rectsOverlap(p.x, p.y, p.w, p.h, ob.x, ob.y, ob.w, ob.h)) return;
+    if (ob.type === 'spike') {
+      p.dead = true;
+    } else if (ob.type === 'block') {
+      const overlapLeft = (p.x + p.w) - ob.x;
+      const overlapRight = (ob.x + ob.w) - p.x;
+      const overlapTop = (p.y + p.h) - ob.y;
+      const overlapBottom = (ob.y + ob.h) - p.y;
+      const minH = Math.min(overlapLeft, overlapRight);
+      const minV = Math.min(overlapTop, overlapBottom);
+      if (minV < minH) {
+        if (overlapTop < overlapBottom) {
+          if (p.vy >= 0) { p.y = ob.y - p.h; p.vy = 0; p.onGround = true; }
+        } else {
+          p.dead = true;
+        }
+      } else {
+        p.dead = true;
+      }
+    }
+  });
+
+  // Coins
+  coins.forEach(c => {
+    if (c.collected) return;
+    const dx = (p.x + p.w / 2) - c.x;
+    const dy = (p.y + p.h / 2) - c.y;
+    if (Math.sqrt(dx * dx + dy * dy) < c.r + p.w * 0.5) {
+      c.collected = true;
+      collectedCoins.push(Date.now());
+    }
+  });
+}
+
+// ─── Game loop ───
+let lastTime = 0;
+function gameLoop(ts) {
+  const dt = Math.min((ts - lastTime) / 16.67, 3);
+  lastTime = ts;
+
+  ctx.clearRect(0, 0, W, H);
+  drawBackground();
+
+  if (gameState !== 'playing') { frameId = requestAnimationFrame(gameLoop); return; }
+
+  const p = player;
+
+  // Physics
+  p.vy += GRAVITY * dt;
+  p.y += p.vy * dt;
+  p.x += SPEED * W * dt * 0.055;
+  camX = p.x - W * 0.18;
+
+  // Rotation
+  if (!p.onGround) p.rotation += 0.12 * dt;
+  else p.rotation = Math.round(p.rotation / (Math.PI / 2)) * (Math.PI / 2);
+
+  // Trail
+  p.trail.push({ x: p.x, y: p.y, r: p.rotation });
+  if (p.trail.length > 12) p.trail.shift();
+
+  checkCollisions();
+
+  // Fall off bottom
+  if (p.y > H + TILE) p.dead = true;
+
+  // Win
+  if (p.x >= levelLength - W * 0.5) {
+    triggerWin();
+    return;
+  }
+
+  drawGround();
+  drawObstacles();
+  drawCoins();
+  drawPlayer();
+  drawProgressBar();
+
+  if (p.dead) { triggerDeath(); return; }
+
+  frameId = requestAnimationFrame(gameLoop);
+}
+
+// ─── Input ───
+let canJump = false;
+function jump() {
+  if (gameState !== 'playing') return;
+  if (player.onGround || canJump) {
+    player.vy = JUMP_FORCE;
+    player.onGround = false;
+    canJump = false;
+  }
+}
+
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space' || e.code === 'ArrowUp') { e.preventDefault(); jump(); }
+});
+canvas.addEventListener('mousedown', e => { e.preventDefault(); jump(); });
+canvas.addEventListener('touchstart', e => { e.preventDefault(); jump(); }, { passive: false });
+tapZone.addEventListener('mousedown', e => { e.preventDefault(); jump(); });
+tapZone.addEventListener('touchstart', e => { e.preventDefault(); jump(); }, { passive: false });
+
+// ─── State transitions ───
+function startGame() {
+  gameState = 'playing';
+  attempts++;
+  document.getElementById('attempts').textContent = attempts;
+  overlay.style.display = 'none';
+  tapZone.classList.add('active');
+  buildLevel();
+  lastTime = performance.now();
+  if (frameId) cancelAnimationFrame(frameId);
+  frameId = requestAnimationFrame(gameLoop);
+}
+
+function triggerDeath() {
+  gameState = 'dead';
+  const pct = Math.min(100, Math.floor((player.x / (levelLength - W)) * 100));
+  if (pct > bestPercent) { bestPercent = pct; document.getElementById('best').textContent = pct; }
+  tapZone.classList.remove('active');
+  showDeathScreen(pct);
+  frameId = requestAnimationFrame(gameLoop);
+}
+
+function triggerWin() {
+  gameState = 'win';
+  bestPercent = 100;
+  document.getElementById('best').textContent = 100;
+  document.getElementById('percent').textContent = 100;
+  tapZone.classList.remove('active');
+  showWinScreen();
+  frameId = requestAnimationFrame(gameLoop);
+}
+
+function showDeathScreen(pct) {
+  overlay.innerHTML = `
+    <div id="death-msg">💀 MUERTO</div>
+    <div style="color:#aaf0ff;font-size:clamp(12px,3vw,18px);margin-bottom:4px">Llegaste al <b style="color:#ffe870">${pct}%</b></div>
+    <div style="color:#66aaff;font-size:clamp(10px,2.5vw,15px);margin-bottom:18px">Mejor: ${bestPercent}%</div>
+    <button id="play-btn" onclick="startGame()">🔄 REINTENTAR</button>
+    <div class="hint">Intentos: ${attempts}</div>
+    <div id="progress-bar-container"><div id="progress-bar" style="width:${pct}%"></div></div>
+  `;
+  overlay.style.display = 'flex';
+}
+
+function showWinScreen() {
+  overlay.innerHTML = `
+    <h1 style="color:#ffe870;text-shadow:0 0 20px #ffe870">¡GANASTE!</h1>
+    <div class="subtitle" style="color:#ffe870">100% completado 🎉</div>
+    <div style="color:#aaf0ff;font-size:clamp(11px,2.5vw,16px);margin-bottom:18px">Intentos: ${attempts} | Monedas: ${coins.filter(c=>c.collected).length}/${coins.length}</div>
+    <button id="play-btn" onclick="startGame()" style="background:linear-gradient(135deg,#ffe57a,#ff9800)">▶ JUGAR DE NUEVO</button>
+  `;
+  overlay.style.display = 'flex';
+}
+
+// ─── Init loop ───
+frameId = requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
